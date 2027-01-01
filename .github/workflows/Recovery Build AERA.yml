@@ -122,6 +122,20 @@ jobs:
           git clone --depth=1 --single-branch -b "$DEVICE_TREE_BRANCH" \
             "$DEVICE_TREE_URL" "$DEVICE_PATH"
 
+      - name: Allow 4 KiB Magisk prebuilt
+        working-directory: ${{ steps.workspace.outputs.path }}
+        run: |
+          MAGISK_MK="external/magisk-prebuilt/prebuilt/Android.mk"
+          if [ ! -f "$MAGISK_MK" ]; then
+            echo "Missing expected Magisk prebuilt makefile: $MAGISK_MK"
+            exit 1
+          fi
+          if [ "$(grep -Ec '^[[:space:]]*LOCAL_MODULE := magiskboot[[:space:]]*$' "$MAGISK_MK")" -ne 1 ]; then
+            echo "Expected exactly one magiskboot module in $MAGISK_MK"
+            exit 1
+          fi
+          sed -i '/^[[:space:]]*LOCAL_MODULE := magiskboot[[:space:]]*$/a\    LOCAL_IGNORE_MAX_PAGE_SIZE := true' "$MAGISK_MK"
+
       - name: Build AERA recovery
         working-directory: ${{ steps.workspace.outputs.path }}
         env:
