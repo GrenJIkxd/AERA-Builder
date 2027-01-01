@@ -122,6 +122,24 @@ jobs:
           git clone --depth=1 --single-branch -b "$DEVICE_TREE_BRANCH" \
             "$DEVICE_TREE_URL" "$DEVICE_PATH"
 
+      - name: Allow legacy Magiskboot page alignment
+        working-directory: ${{ steps.workspace.outputs.path }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          bp = Path("external/magisk-prebuilt/prebuilt/Android.bp")
+          text = bp.read_text()
+          module = '    name: "magiskboot",\n'
+          exception = module + '    ignore_max_page_size: true,\n'
+          if exception in text:
+              print("Magiskboot page-size exception already present")
+          elif text.count(module) == 1 and "ignore_max_page_size:" not in text:
+              bp.write_text(text.replace(module, exception, 1))
+          else:
+              raise SystemExit("Could not safely apply the Magiskboot page-size exception")
+          PY
+
       - name: Build AERA recovery
         working-directory: ${{ steps.workspace.outputs.path }}
         env:
