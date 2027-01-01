@@ -12,29 +12,32 @@ on:
         required: true
         default: "aera-16.0"
       DEVICE_TREE_URL:
-        description: "Blossom device tree repository"
+        description: "Device tree repository (Galaxy Tab S8 Wi-Fi / gts8wifi)"
         required: true
-        default: "https://github.com/MrGadget84/recovery_device_xiaomi_blossom"
+        default: "https://github.com/GrenJIkxd/android_device_samsung_gts8wifi"
       DEVICE_TREE_BRANCH:
         description: "Device tree branch"
         required: true
-        default: "aera-test"
+        default: "aera_16.0"
       DEVICE_PATH:
         description: "Device tree path inside the source tree"
         required: true
-        default: "device/xiaomi/blossom"
+        default: "device/samsung/gts8wifi"
       DEVICE_NAME:
         description: "Output device directory / AERA_BUILD_DEVICE"
         required: true
-        default: "blossom"
+        default: "gts8wifi"
       LUNCH_TARGET:
         description: "Full lunch target"
         required: true
-        default: "twrp_blossom-bp2a-eng"
+        default: "twrp_gts8wifi-bp2a-eng"
       BUILD_TARGET:
         description: "Make target"
         required: true
         default: "recoveryimage"
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 permissions:
   contents: write
@@ -50,15 +53,26 @@ jobs:
       - name: Free disk space
         uses: rokibhasansagar/slimhub_actions@main
 
+      - name: Set swap space
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 20
+
+      - name: Show disk and memory headroom
+        run: |
+          df -h
+          free -h
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            bc bison build-essential ccache curl flex g++-multilib \
+            aria2 bc bison build-essential ccache curl file flex g++-multilib \
             gcc-multilib git git-lfs gnupg gperf imagemagick lib32readline-dev \
             lib32z1-dev libelf-dev liblz4-tool libncurses-dev libsdl1.2-dev \
-            libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
-            squashfs-tools unzip xz-utils zip zlib1g-dev python3 python-is-python3
+            libssl-dev libxml2 libxml2-utils lzop pngcrush python-is-python3 \
+            python3 rsync schedtool squashfs-tools unzip uuid-runtime xz-utils \
+            zip zlib1g-dev
 
       - name: Install repo tool
         run: |
@@ -85,14 +99,19 @@ jobs:
           MANIFEST_URL: ${{ inputs.MANIFEST_URL }}
           MANIFEST_BRANCH: ${{ inputs.MANIFEST_BRANCH }}
         run: |
-          repo init -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" --git-lfs
+          git config --global user.name "${GITHUB_ACTOR}"
+          git config --global user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
+          git config --global color.ui false
+          repo init --depth=1 -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" --git-lfs
 
       - name: Sync AERA source
         working-directory: ${{ steps.workspace.outputs.path }}
         run: |
-          repo sync -c --no-clone-bundle --no-tags -j"$(nproc --all)"
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j"$(nproc --all)" || \
+            repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j2
+          df -h
 
-      - name: Clone Blossom device tree
+      - name: Clone device tree
         working-directory: ${{ steps.workspace.outputs.path }}
         env:
           DEVICE_TREE_URL: ${{ inputs.DEVICE_TREE_URL }}
@@ -103,11 +122,6 @@ jobs:
           git clone --depth=1 --single-branch -b "$DEVICE_TREE_BRANCH" \
             "$DEVICE_TREE_URL" "$DEVICE_PATH"
 
-      - name: Set swap space
-        uses: pierotofy/set-swap-space@master
-        with:
-          swap-size-gb: 12
-
       - name: Build AERA recovery
         working-directory: ${{ steps.workspace.outputs.path }}
         env:
@@ -117,9 +131,16 @@ jobs:
         run: |
           set -eo pipefail
           export AERA_BUILD_DEVICE="$DEVICE_NAME"
-          source build/envsetup.sh
           export ALLOW_MISSING_DEPENDENCIES=true
+          set +e
+          source build/envsetup.sh
           lunch "$LUNCH_TARGET"
+          LUNCH_RC=$?
+          set -e
+          if [ "$LUNCH_RC" -ne 0 ]; then
+            echo "lunch $LUNCH_TARGET failed with exit code $LUNCH_RC"
+            exit "$LUNCH_RC"
+          fi
           mka adbd "$BUILD_TARGET" -j"$(nproc --all)"
 
       - name: Verify build output
@@ -130,8 +151,9 @@ jobs:
         run: |
           OUT_DIR="out/target/product/$DEVICE_NAME"
           test -d "$OUT_DIR"
-          find "$OUT_DIR" -maxdepth 1 -type f \( -name '*.img' -o -name '*.zip' \) -printf '%f %s bytes\n'
           test -s "$OUT_DIR/recovery.img"
+          ls "$OUT_DIR"/*.tar >/dev/null 2>&1 || tar -C "$OUT_DIR" -H ustar -cf "$OUT_DIR/AERA-${DEVICE_NAME}-odin.tar" recovery.img
+          find "$OUT_DIR" -maxdepth 1 -type f \( -name '*.img' -o -name '*.tar' -o -name '*.zip' -o -name '*.md5' \) -printf '%f %s bytes\n'
           echo "out_dir=$GITHUB_WORKSPACE/aera/$OUT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Upload build artifacts
@@ -140,7 +162,9 @@ jobs:
           name: AERA-${{ inputs.DEVICE_NAME }}-${{ github.run_number }}
           path: |
             ${{ steps.output.outputs.out_dir }}/*.img
+            ${{ steps.output.outputs.out_dir }}/*.tar
             ${{ steps.output.outputs.out_dir }}/*.zip
+            ${{ steps.output.outputs.out_dir }}/*.md5
           if-no-files-found: warn
           compression-level: 0
           retention-days: 14
@@ -161,6 +185,8 @@ jobs:
             Build target: ${{ inputs.BUILD_TARGET }}
           files: |
             ${{ steps.output.outputs.out_dir }}/*.img
+            ${{ steps.output.outputs.out_dir }}/*.tar
             ${{ steps.output.outputs.out_dir }}/*.zip
+            ${{ steps.output.outputs.out_dir }}/*.md5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
