@@ -122,6 +122,61 @@ jobs:
           git clone --depth=1 --single-branch -b "$DEVICE_TREE_BRANCH" \
             "$DEVICE_TREE_URL" "$DEVICE_PATH"
 
+      - name: Allow legacy magiskboot ELF alignment
+        working-directory: ${{ steps.workspace.outputs.path }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("external/magisk-prebuilt")
+          if not root.is_dir():
+              raise SystemExit(f"Missing prebuilt source directory: {root}")
+
+          matches = []
+          for bp in root.rglob("Android.bp"):
+              lines = bp.read_text().splitlines(keepends=True)
+              for index, line in enumerate(lines):
+                  if re.fullmatch(r'[ \t]*name[ \t]*:[ \t]*"magiskboot"[ \t]*,?[ \t]*\n?', line):
+                      matches.append((bp, lines, index))
+
+          if len(matches) != 1:
+              raise SystemExit(
+                  f"Expected one magiskboot module, found {len(matches)}"
+              )
+
+          bp, lines, name_index = matches[0]
+          start = next(
+              (index for index in range(name_index, -1, -1) if "{" in lines[index]),
+              None,
+          )
+          if start is None:
+              raise SystemExit(f"Could not locate magiskboot module in {bp}")
+
+          depth = 0
+          end = None
+          for index in range(start, len(lines)):
+              depth += lines[index].count("{") - lines[index].count("}")
+              if depth == 0:
+                  end = index
+                  break
+          if end is None or end < name_index:
+              raise SystemExit(f"Could not locate magiskboot module end in {bp}")
+
+          module = "".join(lines[start : end + 1])
+          setting = re.compile(
+              r"(?m)^[ \t]*ignore_max_page_size[ \t]*:[ \t]*(true|false)[ \t]*,?[ \t]*$"
+          )
+          existing = setting.search(module)
+          if existing and existing.group(1) != "true":
+              raise SystemExit("magiskboot ignore_max_page_size is not true")
+          if not existing:
+              indent = re.match(r"[ \t]*", lines[name_index]).group()
+              lines.insert(name_index + 1, f"{indent}ignore_max_page_size: true,\n")
+              bp.write_text("".join(lines))
+          print(f"Configured magiskboot page-size exception in {bp}")
+          PY
+
       - name: Build AERA recovery
         working-directory: ${{ steps.workspace.outputs.path }}
         env:
